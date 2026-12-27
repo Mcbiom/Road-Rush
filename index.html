@@ -31,7 +31,9 @@ html,body{margin:0;height:100%;overflow:hidden;background:#000;font-family:"Aria
 .ib{background:rgba(0,0,0,.4);border:2px solid rgba(255,255,255,.6);color:#fff;border-radius:10px;width:42px;height:42px;font-size:20px;cursor:pointer}
 .panel{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(10,20,40,.55);z-index:5;padding:16px}
 .panel.hide,.hide{display:none!important}
-.card{background:linear-gradient(160deg,#1b2a4a,#0e1628);border:3px solid #fff;border-radius:18px;padding:22px 26px;max-width:520px;width:100%;text-align:center;box-shadow:0 10px 40px rgba(0,0,0,.6);max-height:94vh;overflow:auto}
+.panel#menu{justify-content:flex-start;padding-left:max(16px,4vw);background:linear-gradient(90deg,rgba(10,20,40,.55),rgba(10,20,40,0) 70%)}
+@media (max-width:820px){.panel#menu{justify-content:center;background:rgba(10,20,40,.45)}}
+.card{background:linear-gradient(160deg,rgba(27,42,74,.92),rgba(14,22,40,.92));border:3px solid #fff;border-radius:18px;padding:22px 26px;max-width:440px;width:100%;text-align:center;box-shadow:0 10px 40px rgba(0,0,0,.6);max-height:94vh;overflow:auto}
 h1{margin:0;font-size:34px;line-height:1;color:#fff;text-shadow:0 3px 0 #c81e28}
 h1 span{display:block;font-size:17px;color:#ffd23c;text-shadow:none;margin-top:6px;letter-spacing:1px}
 h2{margin:0 0 10px;font-size:28px;color:#ffd23c}
@@ -559,69 +561,170 @@ const coinMat = new T.MeshStandardMaterial({ color: 0xffc626, metalness: 1, roug
 const coins = [];
 for (let i = 60; i < N; i += 55) { const s = S[i]; const lat = (Math.sin(i * 0.37) * 0.6) * HALF; const m = new T.Mesh(coinG, coinMat); m.castShadow = true; const p = s.p.clone().addScaledVector(s.right, lat); m.position.set(p.x, p.y + 2.2, p.z); scene.add(m); coins.push({ m, s: i * STEP, lat, got: false }); }
 
-// ---------------------------------------------------------------- bikes (front of the bike is -Z)
+// ---------------------------------------------------------------- superbike (original design, front of the bike is -Z, units: wheelbase 4.2)
+// side profiles are drawn in (u = forward, v = up) and extruded across the bike
+const BIKE_GEO = {};
 const YAX = new T.Vector3(0, 1, 0);
-function limb(parent, a, b, r, material) {
-  const d = new T.Vector3().subVectors(b, a), len = d.length();
-  const m = new T.Mesh(new T.CapsuleGeometry(r, Math.max(0.01, len - r * 2 * 0.2), 4, 8), material);
-  m.position.copy(a).addScaledVector(d, 0.5); m.quaternion.setFromUnitVectors(YAX, d.normalize()); parent.add(m); return m;
-}
 const V = (x, y, z) => new T.Vector3(x, y, z);
-function numberTex(n, bg, fg) { return textTexture([String(n)], bg, fg, 128, 128, 92); }
-function makeBike(main, second, number) {
-  const b = new T.Group(); const lean = new T.Group(); b.add(lean);
-  const paint = new T.MeshPhysicalMaterial({ color: main, metalness: 0.35, roughness: 0.3, clearcoat: 1, clearcoatRoughness: 0.08 });
-  const paint2 = new T.MeshPhysicalMaterial({ color: second, metalness: 0.3, roughness: 0.35, clearcoat: 1, clearcoatRoughness: 0.1 });
-  const rubber = std(0x161618, { roughness: 0.9 }), chrome = std(0xdddddd, { metalness: 1, roughness: 0.18 }), darkMetal = std(0x2a2c30, { metalness: 0.8, roughness: 0.35 });
-  const leather = std(0x1b1b1f, { roughness: 0.55 }), glass = new T.MeshPhysicalMaterial({ color: 0x223344, metalness: 0, roughness: 0.05, transparent: true, opacity: 0.55, clearcoat: 1 });
-  const wheels = [];
-  for (const z of [2.05, -2.15]) {
-    const w = new T.Group(); w.position.set(0, 1.3, z);
-    const tyre = new T.Mesh(new T.TorusGeometry(1.0, 0.32, 12, 32), rubber); tyre.rotation.y = Math.PI / 2; w.add(tyre);
-    const rim = new T.Mesh(new T.CylinderGeometry(0.72, 0.72, 0.22, 24), darkMetal); rim.rotation.z = Math.PI / 2; w.add(rim);
-    for (let k = 0; k < 5; k++) { const sp = new T.Mesh(new T.BoxGeometry(0.12, 1.4, 0.16), paint2); sp.rotation.x = k * Math.PI / 5 * 2 / 2 * 2; sp.rotation.x = k * (Math.PI * 2 / 5); w.add(sp); }
-    const disc = new T.Mesh(new T.CylinderGeometry(0.55, 0.55, 0.05, 24), chrome); disc.rotation.z = Math.PI / 2; disc.position.x = 0.2; w.add(disc);
-    lean.add(w); wheels.push(w);
+const U = (u, v, x) => new T.Vector3(x || 0, v, -u); // profile coords -> bike space
+function creaseNormals(g, ang) {
+  const pos = g.attributes.position, n = pos.count, nrm = new Float32Array(n * 3), fn = [], cos = Math.cos(ang), map = new Map();
+  const a = new T.Vector3(), b = new T.Vector3(), c = new T.Vector3(), cb = new T.Vector3(), ab = new T.Vector3();
+  for (let f = 0; f < n / 3; f++) {
+    a.fromBufferAttribute(pos, f * 3); b.fromBufferAttribute(pos, f * 3 + 1); c.fromBufferAttribute(pos, f * 3 + 2);
+    fn.push(cb.subVectors(c, b).cross(ab.subVectors(a, b)).clone().normalize());
+    for (let k = 0; k < 3; k++) { const i = f * 3 + k, key = Math.round(pos.getX(i) * 500) + ',' + Math.round(pos.getY(i) * 500) + ',' + Math.round(pos.getZ(i) * 500); let l = map.get(key); if (!l) map.set(key, l = []); l.push(i); }
   }
-  // frame, swingarm, forks
-  limb(lean, V(0, 1.3, 2.05), V(0, 2.0, 0.4), 0.16, darkMetal);
-  for (const x of [-0.32, 0.32]) limb(lean, V(x, 1.3, -2.15), V(x * 0.8, 3.25, -1.45), 0.11, chrome);
-  limb(lean, V(-0.45, 3.35, -1.35), V(0.45, 3.35, -1.35), 0.06, darkMetal); // bars
-  const engine = new T.Mesh(new T.BoxGeometry(0.9, 1.0, 1.4), darkMetal); engine.position.set(0, 1.85, -0.2); lean.add(engine);
-  // bodywork
-  const tank = new T.Mesh(new T.CapsuleGeometry(0.55, 1.0, 6, 12), paint); tank.rotation.x = Math.PI / 2 - 0.15; tank.scale.set(0.95, 1, 0.85); tank.position.set(0, 2.85, -0.4); lean.add(tank);
-  const fairing = new T.Mesh(new T.SphereGeometry(1, 20, 14), paint); fairing.scale.set(0.62, 0.85, 1.25); fairing.position.set(0, 2.7, -1.55); lean.add(fairing);
-  const belly = new T.Mesh(new T.SphereGeometry(1, 16, 10), paint2); belly.scale.set(0.58, 0.55, 1.35); belly.position.set(0, 1.85, -0.6); lean.add(belly);
-  const screen = new T.Mesh(new T.SphereGeometry(1, 16, 10, 0, Math.PI * 2, 0, Math.PI / 2), glass); screen.scale.set(0.5, 0.55, 0.7); screen.rotation.x = -0.9; screen.position.set(0, 3.3, -1.85); lean.add(screen);
-  const tail = new T.Mesh(new T.CapsuleGeometry(0.42, 1.2, 6, 10), paint); tail.rotation.x = Math.PI / 2 + 0.25; tail.position.set(0, 3.0, 1.25); lean.add(tail);
-  const seat = new T.Mesh(new T.BoxGeometry(0.7, 0.18, 1.0), leather); seat.position.set(0, 3.05, 0.55); lean.add(seat);
-  limb(lean, V(0.42, 1.7, 0.2), V(0.5, 2.6, 2.1), 0.22, chrome); // exhaust
-  const lightM = new T.MeshStandardMaterial({ color: 0xffffff, emissive: 0xfff4d0, emissiveIntensity: 1.5 });
-  const light = new T.Mesh(new T.SphereGeometry(0.2, 10, 8), lightM); light.scale.set(1.2, 0.8, 0.5); light.position.set(0, 2.85, -2.75); lean.add(light);
-  const nt = numberTex(number, '#ffffff', '#111111');
-  for (const x of [-0.64, 0.64]) { const pl = new T.Mesh(new T.PlaneGeometry(0.85, 0.85), new T.MeshStandardMaterial({ map: nt, roughness: 0.5 })); pl.position.set(x, 3.0, 1.05); pl.rotation.y = x > 0 ? Math.PI / 2 : -Math.PI / 2; lean.add(pl); }
-  const fp = new T.Mesh(new T.PlaneGeometry(0.75, 0.6), new T.MeshStandardMaterial({ map: nt, roughness: 0.5 })); fp.position.set(0, 2.55, -2.72); fp.rotation.y = Math.PI; fp.rotation.x = 0.3; lean.add(fp);
-  // rider tucked in
-  const suit = std(second === 0xffffff || second === 0xf5f5f5 ? 0x222226 : second, { roughness: 0.55 });
-  const torso = new T.Mesh(new T.CapsuleGeometry(0.5, 1.0, 6, 12), suit); torso.rotation.x = -1.15; torso.position.set(0, 3.75, 0.15); torso.scale.set(1.1, 1, 0.9); lean.add(torso);
-  const hump = new T.Mesh(new T.SphereGeometry(0.42, 12, 8), paint); hump.position.set(0, 4.05, 0.6); hump.scale.set(1, 0.7, 1.2); lean.add(hump);
-  const helmet = new T.Mesh(new T.SphereGeometry(0.5, 20, 14), paint); helmet.position.set(0, 4.15, -0.75); helmet.scale.set(1, 1, 1.12); lean.add(helmet);
-  const visor = new T.Mesh(new T.SphereGeometry(0.51, 16, 10, -0.9 + Math.PI / 2 * 0, 1.8, 1.1, 0.7), new T.MeshPhysicalMaterial({ color: 0x0a0a12, metalness: 0.6, roughness: 0.05, clearcoat: 1 }));
-  visor.position.copy(helmet.position); visor.rotation.y = Math.PI - 0.0 + Math.PI / 2 + 0.0; visor.scale.copy(helmet.scale); lean.add(visor);
-  const stripe = new T.Mesh(new T.TorusGeometry(0.5, 0.05, 6, 24, Math.PI), paint2); stripe.position.copy(helmet.position); stripe.rotation.y = Math.PI / 2; lean.add(stripe);
+  for (const l of map.values()) for (const i of l) { const fi = fn[(i / 3) | 0]; let x = 0, y = 0, z = 0;
+    for (const j of l) { const fj = fn[(j / 3) | 0]; if (fi.dot(fj) >= cos) { x += fj.x; y += fj.y; z += fj.z; } }
+    const L = Math.hypot(x, y, z) || 1; nrm[i * 3] = x / L; nrm[i * 3 + 1] = y / L; nrm[i * 3 + 2] = z / L; }
+  g.setAttribute('normal', new T.BufferAttribute(nrm, 3));
+}
+function profileShape(pts) {
+  const s = new T.Shape(); pts.forEach((p, k) => { if (!k) s.moveTo(p[0], p[1]); else if (p.length === 4) s.quadraticCurveTo(p[0], p[1], p[2], p[3]); else s.lineTo(p[0], p[1]); }); s.closePath(); return s;
+}
+// returns geometry with groups: 0 = left side panel, 1 = edges/bevel, 2 = right side panel; uv of side panels = 0..1 over the profile's box
+const ss = (a, b2, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b2 - a))); return t * t * (3 - 2 * t); };
+function sidePiece(name, pts, depth, bevel, taper) {
+  if (BIKE_GEO[name]) return BIKE_GEO[name];
+  const shape = profileShape(pts);
+  const g = new T.ExtrudeGeometry(shape, { depth, bevelEnabled: true, bevelThickness: bevel, bevelSize: bevel * 0.85, bevelSegments: 5, curveSegments: 16 });
+  const caps = g.groups[0].count; g.clearGroups(); g.addGroup(0, caps / 2, 0); g.addGroup(caps / 2, caps / 2, 2); g.addGroup(caps, g.attributes.position.count - caps, 1);
+  const uv = g.attributes.uv; let u0 = 1e9, u1 = -1e9, v0 = 1e9, v1 = -1e9;
+  for (let i = 0; i < caps; i++) { u0 = Math.min(u0, uv.getX(i)); u1 = Math.max(u1, uv.getX(i)); v0 = Math.min(v0, uv.getY(i)); v1 = Math.max(v1, uv.getY(i)); }
+  for (let i = 0; i < caps; i++) uv.setXY(i, (uv.getX(i) - u0) / (u1 - u0), (uv.getY(i) - v0) / (v1 - v0));
+  g.userData.box = [u0, v0, u1, v1];
+  g.translate(0, 0, -depth / 2); g.rotateY(Math.PI / 2);
+  if (taper) { const p = g.attributes.position; for (let i = 0; i < p.count; i++) p.setX(i, p.getX(i) * taper(-p.getZ(i), p.getY(i))); }
+  creaseNormals(g, 0.75);
+  return BIKE_GEO[name] = g;
+}
+// livery painted in profile coordinates; mirrored = left side (so writing reads the right way)
+function liveryTex(box, mirrored, draw) {
+  const [u0, v0, u1, v1] = box, W = 512, H = Math.max(64, Math.round(512 * (v1 - v0) / (u1 - u0)));
+  const c = document.createElement('canvas'); c.width = W; c.height = H; const g = c.getContext('2d');
+  g.setTransform(W / (u1 - u0), 0, 0, -H / (v1 - v0), -u0 * W / (u1 - u0), H + v0 * H / (v1 - v0));
+  const text = (str, u, v, size, color, font) => { g.save(); g.translate(u, v); g.scale(mirrored ? -1 : 1, -1); g.fillStyle = color; g.font = `${font || '900'} ${size}px Arial Black, Arial, sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(str, 0, 0); g.restore(); };
+  draw(g, text);
+  const t = new T.CanvasTexture(c); t.encoding = T.sRGBEncoding; t.anisotropy = MAXANI; return t;
+}
+const poly = (g, pts, fill) => { g.beginPath(); pts.forEach((p, k) => k ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1])); g.closePath(); g.fillStyle = fill; g.fill(); };
+const hex = c => '#' + c.toString(16).padStart(6, '0');
+// profiles
+const P_FAIRING = [[2.98, 2.42], [2.86, 2.62, 2.55, 2.9], [1.95, 3.22], [1.3, 3.06], [0.62, 2.55], [0.05, 1.62], [0.25, 1.05], [0.75, 0.82, 1.45, 0.86], [2.2, 1.12], [2.75, 1.62, 2.98, 2.42]];
+const P_TANK = [[1.32, 3.02], [1.05, 3.4, 0.55, 3.38], [0.0, 3.3, -0.35, 2.98], [-0.05, 2.5], [0.62, 2.48]];
+const P_TAIL = [[-0.25, 2.92], [-1.2, 3.02], [-2.12, 3.24], [-2.38, 3.22], [-2.38, 3.04], [-1.8, 2.7], [-0.9, 2.42], [-0.2, 2.4]];
+const P_SEAT = [[-0.3, 2.97], [-1.3, 3.04], [-1.3, 3.16], [-0.85, 3.15, -0.4, 3.12]];
+const P_BELLY = [[1.75, 0.9], [1.2, 0.5, 0.2, 0.62], [-0.05, 1.05], [0.35, 1.2], [1.45, 1.12]];
+const P_SCREEN = [[2.6, 2.92], [1.85, 3.48, 1.45, 3.62], [1.32, 3.5], [1.62, 3.3, 2.05, 3.18]];
+const P_ARM = [[0.15, 1.72], [-2.15, 1.18], [-2.18, 0.82], [0.12, 1.28]];
+function makeBike(main, second, number, accent) {
+  accent = accent === undefined ? 0xffffff : accent;
+  const b = new T.Group(), lean = new T.Group(); b.add(lean);
+  const MAIN = hex(main), SEC = hex(second), ACC = hex(accent);
+  const lightPaint = c => new T.MeshPhysicalMaterial({ color: c, metalness: 0.25, roughness: 0.32, clearcoat: 1, clearcoatRoughness: 0.06 });
+  const paintTex = map => new T.MeshPhysicalMaterial({ map, metalness: 0.25, roughness: 0.32, clearcoat: 1, clearcoatRoughness: 0.06 });
+  const carbon = new T.MeshPhysicalMaterial({ color: 0x1a1b1e, metalness: 0.4, roughness: 0.35, clearcoat: 1, clearcoatRoughness: 0.2 });
+  const rubber = std(0x141416, { roughness: 0.92 }), steel = std(0xc8c8cc, { metalness: 1, roughness: 0.22 }), black = std(0x202226, { metalness: 0.6, roughness: 0.4 });
+  const gold = std(0xd9a62e, { metalness: 1, roughness: 0.28 }), titanium = std(0x8a8f9a, { metalness: 1, roughness: 0.3 });
+  const piece = (name, pts, depth, bevel, draw, edgeMat, taper) => {
+    const geo = sidePiece(name, pts, depth, bevel, taper), box = geo.userData.box;
+    const mats = draw ? [paintTex(liveryTex(box, true, draw)), edgeMat, paintTex(liveryTex(box, false, draw))] : [edgeMat, edgeMat, edgeMat];
+    const m = new T.Mesh(geo, mats); lean.add(m); return m;
+  };
+  // --- bodywork with livery
+  const nm = String(number);
+  piece('fairing', P_FAIRING, 0.9, 0.17, (g, text) => {
+    g.fillStyle = MAIN; g.fillRect(-1, 0, 5, 4);
+    poly(g, [[3.1, 1.55], [1.6, 2.05], [0.45, 2.55], [0.25, 2.1], [1.4, 1.55], [2.7, 1.02], [3.1, 1.0]], SEC);
+    poly(g, [[3.1, 1.62], [1.6, 2.12], [0.45, 2.62], [0.45, 2.55], [1.6, 2.05], [3.1, 1.55]], ACC);
+    text('ROAD RUSH', 1.35, 1.32, 0.26, ACC); text('ISLE OF MAN', 1.6, 2.42, 0.13, SEC === MAIN ? ACC : SEC, '700');
+  }, lightPaint(main), (u, v) => (1 - 0.62 * ss(1.1, 3.05, u)) * (1 - 0.3 * ss(1.7, 0.8, v)) * (1 - 0.25 * ss(2.7, 3.3, v)));
+  piece('tank', P_TANK, 0.78, 0.2, (g, text) => {
+    g.fillStyle = MAIN; g.fillRect(-1, 2, 3, 2); poly(g, [[1.4, 3.1], [0.4, 3.45], [0.2, 3.45], [1.2, 3.0]], SEC); poly(g, [[1.5, 3.04], [0.5, 3.5], [0.4, 3.5], [1.4, 3.0]], ACC);
+  }, lightPaint(main), (u, v) => (1 - 0.35 * ss(3.0, 3.42, v)) * (1 - 0.2 * ss(0.2, -0.35, u)));
+  piece('tail', P_TAIL, 0.55, 0.17, (g, text) => {
+    g.fillStyle = MAIN; g.fillRect(-4, 2, 5, 2);
+    poly(g, [[-0.2, 2.52], [-1.8, 2.84], [-2.5, 3.16], [-2.5, 3.03], [-1.75, 2.72], [-0.2, 2.42]], SEC);
+    g.fillStyle = '#ffffff'; g.beginPath(); g.ellipse(-1.38, 2.88, 0.34, 0.19, -0.15, 0, 7); g.fill(); g.strokeStyle = '#111'; g.lineWidth = 0.03; g.stroke();
+    text(nm, -1.38, 2.86, 0.25, '#111');
+  }, lightPaint(main), (u, v) => 1 - 0.55 * ss(-0.3, -2.4, u));
+  piece('seat', P_SEAT, 0.5, 0.1, null, std(0x1c1c1e, { roughness: 0.7 }));
+  piece('belly', P_BELLY, 0.8, 0.14, (g, text) => { g.fillStyle = SEC; g.fillRect(-1, 0, 4, 2); g.fillStyle = '#111'; g.fillRect(-1, 0, 4, 0.72); text('RR', 0.95, 0.95, 0.2, MAIN); }, lightPaint(second), (u, v) => (1 - 0.35 * ss(0.95, 0.5, v)) * (1 - 0.3 * ss(1.0, 1.75, u)));
+  const screen = new T.Mesh(sidePiece('screen', P_SCREEN, 0.62, 0.05, (u, v) => 1 - 0.45 * ss(1.9, 2.6, u)), new T.MeshPhysicalMaterial({ color: 0x334455, roughness: 0.05, metalness: 0, transparent: true, opacity: 0.5, clearcoat: 1 })); lean.add(screen);
+  // nose details: headlights, ram-air intake, number plate, winglets, mirrors
+  const glow = new T.MeshStandardMaterial({ color: 0xffffff, emissive: 0xfff6e0, emissiveIntensity: 2 });
+  for (const x of [-0.36, 0.36]) {
+    const hl = new T.Mesh(new T.SphereGeometry(0.17, 14, 8), glow); hl.scale.set(1.2, 0.5, 1.2); hl.position.copy(U(2.72, 2.66, x * 0.62)); hl.rotation.z = x > 0 ? -0.3 : 0.3; lean.add(hl);
+    const wing = new T.Mesh(new T.BoxGeometry(0.42, 0.06, 0.5), carbon); wing.position.copy(U(2.15, 2.3, x * 2.15)); wing.rotation.z = x > 0 ? -0.35 : 0.35; wing.rotation.x = 0.12; lean.add(wing);
+    const stalk = new T.Mesh(new T.CylinderGeometry(0.03, 0.03, 0.3, 6), black); stalk.position.copy(U(1.95, 3.25, x * 2.35)); stalk.rotation.z = x > 0 ? -0.9 : 0.9; lean.add(stalk);
+    const mirror = new T.Mesh(new T.BoxGeometry(0.42, 0.18, 0.12), lightPaint(main)); mirror.position.copy(U(1.92, 3.36, x * 2.75)); lean.add(mirror);
+  }
+  const intake = new T.Mesh(new T.SphereGeometry(0.2, 12, 8), std(0x050505, { roughness: 0.9 })); intake.scale.set(1.4, 0.75, 0.35); intake.position.copy(U(3.04, 2.3)); lean.add(intake);
+  const plate = new T.Mesh(new T.PlaneGeometry(0.62, 0.42), new T.MeshStandardMaterial({ map: (() => { const c = document.createElement('canvas'); c.width = 128; c.height = 88; const g = c.getContext('2d'); g.fillStyle = '#fff'; g.beginPath(); g.ellipse(64, 44, 62, 42, 0, 0, 7); g.fill(); g.fillStyle = '#111'; g.font = '900 60px Arial Black, Arial'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(nm, 64, 48); const t = new T.CanvasTexture(c); t.encoding = T.sRGBEncoding; return t; })(), transparent: true, roughness: 0.5 }));
+  plate.position.copy(U(3.0, 1.85)); plate.rotation.set(-0.45, Math.PI, 0); lean.add(plate);
+  const tl = new T.Mesh(new T.BoxGeometry(0.4, 0.1, 0.06), new T.MeshStandardMaterial({ color: 0xff2020, emissive: 0xff0000, emissiveIntensity: 1.6 })); tl.position.copy(U(-2.4, 3.13)); lean.add(tl);
+  // engine, frame, swingarm, rear shock, exhaust
+  const engine = new T.Mesh(new T.BoxGeometry(0.95, 0.9, 1.5), black); engine.position.copy(U(0.85, 1.15)); lean.add(engine);
+  for (const x of [-0.38, 0.38]) { const frame = new T.Mesh(sidePiece('frame', [[1.75, 3.0], [0.0, 2.55], [-0.1, 1.55], [0.15, 1.55], [0.25, 2.3], [1.75, 2.75]], 0.08, 0.05), std(0x7d828a, { metalness: 0.9, roughness: 0.45 })); frame.position.x = x; lean.add(frame);
+    const arm = new T.Mesh(sidePiece('arm', P_ARM, 0.1, 0.05), std(0x34373d, { metalness: 0.8, roughness: 0.4 })); arm.position.x = x * 1.3; lean.add(arm); }
+  const shock = new T.Mesh(new T.CylinderGeometry(0.09, 0.09, 1.0, 10), gold); shock.position.copy(U(-0.35, 1.85)); shock.rotation.x = 0.6; lean.add(shock);
+  const spring = new T.Mesh(new T.TorusGeometry(0.13, 0.03, 6, 14), std(0xd02020, { roughness: 0.4 })); spring.position.copy(shock.position); spring.rotation.x = Math.PI / 2 + 0.6; lean.add(spring);
+  const tube = (a, bb, r, material, seg) => { const d = new T.Vector3().subVectors(bb, a); const m = new T.Mesh(new T.CylinderGeometry(r, r, d.length(), seg || 12), material); m.position.copy(a).addScaledVector(d, 0.5); m.quaternion.setFromUnitVectors(YAX, d.normalize()); lean.add(m); return m; };
+  tube(U(1.3, 1.0, 0.25), U(0.2, 0.75, 0.42), 0.09, titanium); tube(U(0.2, 0.75, 0.42), U(-0.85, 1.35, 0.58), 0.1, titanium);
+  tube(U(-0.85, 1.35, 0.6), U(-1.6, 1.85, 0.6), 0.2, titanium, 6); tube(U(-1.58, 1.84, 0.6), U(-1.72, 1.93, 0.6), 0.21, carbon, 6); tube(U(-1.7, 1.92, 0.6), U(-1.8, 1.98, 0.6), 0.08, steel);
+  // forks (upside-down, gold), clip-ons, top yoke
+  for (const x of [-0.27, 0.27]) { tube(U(1.72, 3.05, x), U(1.98, 1.85, x), 0.11, gold); tube(U(1.98, 1.85, x), U(2.15, 0.95, x), 0.095, black);
+    tube(U(1.68, 2.95, x), U(1.56, 2.92, x * 1.6), 0.05, black); tube(U(1.56, 2.92, x * 1.6), U(1.52, 2.9, x * 2.0), 0.065, std(0x111111, { roughness: 0.9 })); }
+  const yoke = new T.Mesh(new T.BoxGeometry(0.95, 0.08, 0.35), black); yoke.position.copy(U(1.72, 3.07)); lean.add(yoke);
+  const guard = new T.Mesh(new T.TorusGeometry(1.08, 0.12, 6, 20, 1.6), lightPaint(main)); guard.scale.z = 2.2; guard.rotation.set(0, Math.PI / 2, 0.75); guard.position.copy(U(2.15, 0.95)); lean.add(guard);
+  const hugger = new T.Mesh(new T.TorusGeometry(1.08, 0.12, 6, 20, 1.3), carbon); hugger.scale.z = 2.6; hugger.rotation.set(0, Math.PI / 2, 1.6); hugger.position.copy(U(-2.05, 0.95)); lean.add(hugger);
+  // wheels: profiled tyres, split-spoke rims, discs, calipers
+  const wheels = [];
+  const tyreGeo = w => { const k = 'tyre' + w; if (BIKE_GEO[k]) return BIKE_GEO[k];
+    const pr = [[0.64, -w * 0.8], [0.78, -w], [0.88, -w * 0.88], [0.94, -w * 0.45], [0.955, 0], [0.94, w * 0.45], [0.88, w * 0.88], [0.78, w], [0.64, w * 0.8]].map(p => new T.Vector2(p[0], p[1]));
+    const g = new T.LatheGeometry(pr, 40); g.rotateZ(Math.PI / 2); return BIKE_GEO[k] = g; };
+  const rimMat = std(accent === 0xffffff ? 0x1d1e22 : accent, { metalness: 0.7, roughness: 0.3 });
+  for (const [u, w, front] of [[-2.05, 0.36, false], [2.15, 0.27, true]]) {
+    const wg = new T.Group(); wg.position.copy(U(u, 0.95));
+    const tyre = new T.Mesh(tyreGeo(w), rubber); tyre.material = rubber; tyre.material.side = T.DoubleSide; wg.add(tyre);
+    const rim = new T.Mesh(new T.CylinderGeometry(0.66, 0.66, w * 1.3, 32, 1, true), rimMat); rim.rotation.z = Math.PI / 2; rim.material.side = T.DoubleSide; wg.add(rim);
+    const hub = new T.Mesh(new T.CylinderGeometry(0.13, 0.13, w * 1.6, 12), steel); hub.rotation.z = Math.PI / 2; wg.add(hub);
+    for (let k = 0; k < 6; k++) { const sp = new T.Mesh(new T.BoxGeometry(0.07, 0.56, 0.08), rimMat); const a = k * Math.PI / 3 + (k % 2 ? 0.09 : -0.09) + Math.floor(k / 2) * 0; sp.position.set(0, Math.cos(a) * 0.38, Math.sin(a) * 0.38); sp.rotation.x = -a; wg.add(sp); }
+    const discXs = front ? [-0.24, 0.24] : [-0.2];
+    for (const dx of discXs) { const disc = new T.Mesh(front ? new T.RingGeometry(0.28, 0.54, 32) : new T.RingGeometry(0.16, 0.36, 24), steel); disc.material.side = T.DoubleSide; disc.rotation.y = Math.PI / 2; disc.position.x = dx; wg.add(disc);
+      const cal = new T.Mesh(new T.BoxGeometry(0.14, 0.42, 0.24), front ? gold : std(0xc02020, { roughness: 0.4 })); cal.position.copy(U(u + (front ? 0.38 : 0.4), 0.95 + 0.32, dx * 1.25)); lean.add(cal); }
+    lean.add(wg); wheels.push(wg);
+  }
+  // --- rider in race leathers, tucked in; hangs off into corners
+  const rider = new T.Group(); lean.add(rider);
+  const suitMain = std(main, { roughness: 0.5 }), suitSec = std(second === main ? 0x222226 : second, { roughness: 0.5 }), suitDark = std(0x1a1a1e, { roughness: 0.55 }), white = std(0xf2f2f2, { roughness: 0.5 });
+  const limb = (a, bb, r, material) => { const d = new T.Vector3().subVectors(bb, a), len = d.length(); const m = new T.Mesh(new T.CapsuleGeometry(r, Math.max(0.01, len - r * 0.4), 4, 10), material); m.position.copy(a).addScaledVector(d, 0.5); m.quaternion.setFromUnitVectors(YAX, d.normalize()); rider.add(m); return m; };
+  const torso = limb(U(-0.5, 3.25), U(0.9, 3.8), 0.36, suitMain); torso.scale.x = 1.25;
+  const chest = limb(U(0.15, 3.3), U(0.85, 3.55), 0.29, suitSec); chest.scale.x = 1.3;
+  const hump = new T.Mesh(new T.SphereGeometry(0.3, 14, 10), suitMain); hump.scale.set(0.8, 0.6, 1.2); hump.position.copy(U(0.05, 3.92)); rider.add(hump);
+  const helmet = new T.Mesh(new T.SphereGeometry(0.36, 24, 16), lightPaint(main)); helmet.scale.set(0.95, 0.95, 1.12); helmet.position.copy(U(1.35, 4.02)); rider.add(helmet);
+  const chin = new T.Mesh(new T.SphereGeometry(0.22, 16, 10), lightPaint(main)); chin.scale.set(1.1, 0.8, 1); chin.position.copy(U(1.58, 3.85)); rider.add(chin);
+  const hstripe = new T.Mesh(new T.TorusGeometry(0.37, 0.045, 6, 28, Math.PI), lightPaint(second)); hstripe.position.copy(helmet.position); hstripe.rotation.y = Math.PI / 2; hstripe.scale.set(1.12, 0.95, 1); rider.add(hstripe);
+  const visor = new T.Mesh(new T.SphereGeometry(0.38, 20, 12, Math.PI / 2 + 0.55 + Math.PI, Math.PI - 1.1, 1.05, 0.62), new T.MeshPhysicalMaterial({ color: 0x1a2a6a, metalness: 0.9, roughness: 0.08, clearcoat: 1 }));
+  visor.position.copy(helmet.position); visor.scale.copy(helmet.scale); rider.add(visor);
   for (const sx of [-1, 1]) {
-    limb(lean, V(sx * 0.5, 3.95, -0.3), V(sx * 0.55, 3.45, -0.95), 0.17, suit);
-    limb(lean, V(sx * 0.55, 3.45, -0.95), V(sx * 0.45, 3.38, -1.35), 0.15, leather);
-    limb(lean, V(sx * 0.42, 3.35, 0.75), V(sx * 0.72, 2.75, -0.1), 0.24, suit);
-    limb(lean, V(sx * 0.72, 2.75, -0.1), V(sx * 0.5, 2.15, 0.85), 0.19, suit);
-    const boot = new T.Mesh(new T.BoxGeometry(0.3, 0.35, 0.7), leather); boot.position.set(sx * 0.5, 2.05, 1.0); lean.add(boot);
+    const sh = U(0.85, 3.78, sx * 0.48), el = U(1.18, 3.3, sx * 0.62), hand = U(1.53, 2.98, sx * 0.55);
+    limb(sh, el, 0.13, suitMain); limb(el, hand, 0.12, suitMain);
+    const glove = new T.Mesh(new T.SphereGeometry(0.14, 10, 8), suitDark); glove.position.copy(hand); glove.scale.set(1, 0.8, 1.3); rider.add(glove);
+    const hip = U(-0.5, 3.15, sx * 0.4), knee = U(0.42, 2.55, sx * 0.82), ankle = U(-0.42, 1.78, sx * 0.55);
+    limb(hip, knee, 0.2, suitMain); limb(knee, ankle, 0.15, suitSec);
+    const slider = new T.Mesh(new T.SphereGeometry(0.16, 12, 8), white); slider.scale.set(0.6, 1, 1.2); slider.position.copy(knee).add(V(sx * 0.16, -0.04, 0)); rider.add(slider);
+    const boot = new T.Mesh(new T.CapsuleGeometry(0.15, 0.4, 4, 10), white); boot.rotation.x = Math.PI / 2 - 0.3; boot.position.copy(U(-0.2, 1.7, sx * 0.55)); rider.add(boot);
+    const toe = new T.Mesh(new T.SphereGeometry(0.14, 10, 8), suitDark); toe.scale.set(1, 0.7, 1.3); toe.position.copy(U(0.1, 1.62, sx * 0.55)); rider.add(toe);
+    const peg = new T.Mesh(new T.CylinderGeometry(0.05, 0.05, 0.4, 6), steel); peg.rotation.z = Math.PI / 2; peg.position.copy(U(-0.3, 1.5, sx * 0.55)); lean.add(peg);
   }
   b.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
-  b.userData.lean = lean; b.userData.wheels = wheels; return b;
+  b.userData.lean = lean; b.userData.wheels = wheels; b.userData.rider = rider; return b;
 }
 const PAINTS = [
-  { name: 'Racing Red', a: 0xd21e28, b: 0xf5f5f5 }, { name: 'Arnie #29', a: 0xff3c9a, b: 0xb6ff2a, num: 29 },
-  { name: 'Manx Blue', a: 0x1e5ac8, b: 0xffd23c }, { name: 'Stealth', a: 0x222226, b: 0xff7a00 }, { name: 'Sunshine', a: 0xffd21e, b: 0x111111 },
+  { name: 'Racing Red', a: 0xd21e28, b: 0xffffff, c: 0x111111, num: 1 }, { name: 'Arnie #29', a: 0xff3c9a, b: 0xb6ff2a, c: 0x111111, num: 29 },
+  { name: 'Manx Blue', a: 0x1e4fb8, b: 0xffd23c, c: 0xffffff, num: 5 }, { name: 'Stealth', a: 0x1c1d21, b: 0xff7a00, c: 0xffffff, num: 13 }, { name: 'Sunshine', a: 0xffcc1e, b: 0x111111, c: 0xd21e28, num: 77 },
 ];
 const RIVALS = [
   { name: 'Laxey Lightning', num: 7, skill: 0.90, a: 0x2a9d3a, b: 0xffffff }, { name: 'Kipper Kelly', num: 22, skill: 0.84, a: 0xe0702a, b: 0x222222 },
@@ -640,7 +743,7 @@ let player = null, paint = +(LS.get('rr_paint') || 0);
 const rivals = RIVALS.map((r, k) => ({ ...r, s: -10 - k * 9, lat: (k % 2 ? 6 : -6), v: 0, mesh: null, lap: 0, phase: k * 1.7 }));
 function spawnBikes() {
   if (player) scene.remove(player);
-  const pp = PAINTS[paint]; player = makeBike(pp.a, pp.b, pp.num || 1); scene.add(player);
+  const pp = PAINTS[paint]; player = makeBike(pp.a, pp.b, pp.num || 1, pp.c); scene.add(player);
   rivals.forEach(r => { if (!r.mesh) { r.mesh = makeBike(r.a, r.b, r.num); scene.add(r.mesh); } });
 }
 spawnBikes();
@@ -653,9 +756,10 @@ function placeBike(mesh, s, lat, yaw, leanAng) {
   const pitch = Math.asin(Math.max(-0.6, Math.min(0.6, f.dir.y)));
   mesh.rotateX(-pitch);
   mesh.userData.lean.rotation.z = leanAng;
+  if (mesh.userData.rider) { mesh.userData.rider.position.x = -leanAng * 0.55; mesh.userData.rider.rotation.z = leanAng * 0.3; }
   return { f, p, fwd };
 }
-function spinWheels(mesh, v, dt) { for (const w of mesh.userData.wheels) w.rotation.x -= v * dt / 1.3;
+function spinWheels(mesh, v, dt) { for (const w of mesh.userData.wheels) w.rotation.x -= v * dt / 0.95;
 }
 
 // ---------------------------------------------------------------- input (keyboard + touch)
@@ -795,7 +899,12 @@ function step(dt) {
   sun.target.position.copy(pl.p); sun.position.copy(pl.p).addScaledVector(SUN_DIR, 200);
   coins.forEach(c => { if (c.m.visible) c.m.rotation.y += dt * 3; });
   // camera
-  const back = 9.5 + st.v / 14, up = 4.3;
+  if (!st.running) { // showroom: slow orbit round your bike on the start line
+    const a = performance.now() / 4000, r = 8.5; camPos.set(pl.p.x + Math.sin(a) * r, pl.p.y + 2.6, pl.p.z + Math.cos(a) * r); camera.position.copy(camPos);
+    camera.lookAt(pl.p.x, pl.p.y + 1.8, pl.p.z); camera.fov = 45; camera.updateProjectionMatrix();
+    sun.target.position.copy(pl.p); sun.position.copy(pl.p).addScaledVector(SUN_DIR, 200);
+  } else {
+  const back = 8 + st.v / 16, up = 3.9;
   const want = pl.p.clone().addScaledVector(pl.fwd, -back); want.y = Math.max(want.y + up, groundY(want.x, want.z) + 2);
   if (!camInit) { camPos.copy(want); camInit = true; }
   camPos.lerp(want, Math.min(1, dt * 5));
@@ -803,6 +912,7 @@ function step(dt) {
   if (st.v > 45 && racing) { const k = (st.v - 45) * 0.004; camera.position.x += (Math.random() - 0.5) * k; camera.position.y += (Math.random() - 0.5) * k; }
   camera.lookAt(pl.p.x + pl.fwd.x * 10, pl.p.y + 2.8, pl.p.z + pl.fwd.z * 10);
   camera.fov = 68 + st.v / 4; camera.updateProjectionMatrix();
+  }
   // engine sound
   if (actx && gain) { const on = st.running && !st.paused && !muted; gain.gain.setTargetAtTime(on ? 0.07 : 0, actx.currentTime, 0.08); const rpm = 55 + st.v * 3.2 + (gas ? 25 : 0); osc.frequency.setTargetAtTime(rpm, actx.currentTime, 0.05); osc2.frequency.setTargetAtTime(rpm * 0.5, actx.currentTime, 0.05); filt.frequency.setTargetAtTime(500 + st.v * 25, actx.currentTime, 0.1); }
   // HUD
